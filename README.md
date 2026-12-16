@@ -1,48 +1,62 @@
 # Apple Health Bridge
 
-A small native iOS companion app for reading selected Apple Health workout data and sending normalized workout records to the personal Workout Logger.
+A lightweight integration specification and test-fixture project for importing Apple Health workout summaries through **Health Auto Export**.
 
-## Purpose
+This repository no longer contains a native iOS / HealthKit app. Health Auto Export handles reading Apple Health and delivering workout JSON to the Workout Logger API.
 
-This project is the Apple Health / HealthKit ingestion layer. It does not own workout history, training analytics, or JMT planning logic.
+## Architecture
 
-- **Workout Logger** owns the canonical workout history and manual enrichment.
-- **Apple Health Bridge** reads HealthKit data and prepares minimal workout records for import.
-- **Oura Analyzer** remains a separate source for activities that are not being imported from Apple Health.
+- **Health Auto Export (iPhone):** reads Apple Health workouts and sends JSON over HTTPS.
+- **Workout Logger:** owns the canonical workout history, import endpoint, database, and user-entered enrichment.
+- **Oura Analyzer:** remains the separate ingestion path for daily walks, strength training, snowboarding, and other Oura-sourced activities.
+- **JMT Planner:** consumes workout history from Workout Logger.
 
-## Initial prototype
+There is no second database, backend, or native companion app in this design.
 
-The first milestone is a local HealthKit proof of concept. It should:
+## Import contract
 
-1. Request read access to workouts and workout routes.
-2. Retrieve a small sample of historical hikes and swims.
-3. Inspect workout UUID, activity type, start/end time, duration, distance, and available elevation metadata.
-4. Read route locations for hikes where route data is available.
-5. Calculate and validate cumulative elevation gain from route altitude samples.
-6. Display diagnostic results locally; no backend sync in this milestone.
+Configure Health Auto Export to send its JSON v2 workout export to:
 
-## Data principles
+```text
+POST https://<your-workout-logger-host>/api/v1/import/apple-health/workouts
+Content-Type: application/json
+X-Health-Auto-Export-Token: <shared-secret>
+```
 
-- Use the HealthKit workout UUID as the source record identifier.
-- Keep HealthKit access read-only.
-- Request only the HealthKit types needed for the prototype.
-- Do not upload raw route traces or retain unnecessary health data.
-- Normalize units at the integration boundary; Workout Logger stores distance and elevation in meters and duration in seconds.
-- Treat route-derived elevation as optional until validated against known hikes.
-- Do not assume every workout has an associated route or usable altitude samples.
+The shared secret must match the `HEALTH_AUTO_EXPORT_TOKEN` environment variable on the Workout Logger server. The endpoint is disabled when that variable is not configured and rejects requests with a missing or incorrect token.
 
-## Development
+The expected body is the Health Auto Export JSON object containing `data.workouts`.
 
-Requires a Mac with Xcode and an iPhone (or a compatible iOS simulator for UI work). HealthKit permissions and real workout/route data should be tested on a physical device.
+## Fields retained
 
-The initial app will use Swift and SwiftUI with HealthKit. Backend integration will be added only after workout and route extraction are validated.
+Only these summary fields are normalized and stored:
 
-## Planned milestones
+| Health Auto Export field | Workout Logger field |
+|---|---|
+| `id` | `source_record_id` |
+| `activities[0].activityType` (fallback: `name`) | `activity_type` |
+| `start` | `started_at`, `local_date` |
+| `metadata.HKTimeZone` | `timezone` |
+| `duration` | `duration_seconds` |
+| `distance.qty` + `distance.units` | `distance_m` |
+| `elevationUp.qty` + `elevationUp.units` | `elevation_gain_m` |
 
-- [ ] Create minimal SwiftUI iOS app with HealthKit capability.
-- [ ] Request workout and route read permissions.
-- [ ] List recent workouts and inspect metadata.
-- [ ] Retrieve hiking route samples.
-- [ ] Implement and test elevation-gain calculation.
-- [ ] Define normalized import payload compatible with Workout Logger.
-- [ ] Add authenticated sync to Workout Logger.
+The import source is recorded as `apple_health`. Distance and elevation are converted to meters; duration is rounded to whole seconds.
+
+## Filtering and privacy
+
+- Records whose source is Oura (`source.name = Oura` or identifier `com.ouraring.oura`) are skipped. Those workouts should arrive through Oura Analyzer instead.
+- The importer does not read or persist GPX/route coordinates, heart rate, calories, steps, or other ancillary health measurements.
+- Maximum elevation is not part of the import contract.
+- Imports are idempotent using the HealthKit workout UUID and preserve user-entered pack weight, RPE, notes, and physical-response data.
+- Unknown measurements remain null; they are not converted to zero.
+- Do not commit real exports, personal health data, credentials, or tokens to this repository.
+
+## Responsibilities of this repository
+
+- Document the Health Auto Export configuration.
+- Keep synthetic, non-personal JSON fixtures for importer tests if needed.
+- Record mapping decisions and edge cases discovered from real exports.
+- Coordinate changes to the import contract with Workout Logger.
+
+The production importer and its automated tests live in [Workout Logger](https://github.com/jdubx2-hub/workout-logger).
